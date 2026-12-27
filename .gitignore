@@ -32,3 +32,9 @@ Thumbs.db
 # Firebase service account key (if downloaded as JSON)
 *.json.key
 serviceAccountKey.json
+*firebase-adminsdk*.json
+*service-account*.json
+
+# Keys
+*.pem
+*.key

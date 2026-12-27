@@ -1,18 +1,29 @@
-import type { NextFunction, Request, Response } from 'express';
-import { adminAuth } from '../config/firebase.js';
+import type { RequestHandler } from 'express';
+import { errorBody } from '../errors.js';
+import type { AuthRequest } from '../types/index.js';
 
-export async function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const header = req.headers.authorization;
-  if (!header?.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Token não fornecido.' });
-    return;
-  }
-  const token = header.slice(7);
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    (req as Request & { uid: string }).uid = decoded.uid;
+/** Checks a Firebase ID token and returns the id of its user. */
+export type VerifyToken = (token: string) => Promise<string>;
+
+export function requireAuth(verifyToken: VerifyToken, onRejected: RequestHandler): RequestHandler {
+  return async (req, res, next) => {
+    const reject = (message: string) =>
+      onRejected(req, res, (err?: unknown) => {
+        if (err) next(err);
+        else res.status(401).json(errorBody(message));
+      });
+
+    const header = req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) {
+      reject('Token não fornecido.');
+      return;
+    }
+    try {
+      (req as AuthRequest).uid = await verifyToken(header.slice(7));
+    } catch {
+      reject('Token inválido ou expirado.');
+      return;
+    }
     next();
-  } catch {
-    res.status(401).json({ error: 'Token inválido ou expirado.' });
-  }
+  };
 }
