@@ -1,41 +1,67 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
-import 'dotenv/config';
+import type { Firestore } from 'firebase-admin/firestore';
 
+import { errorBody } from './errors.js';
+import { requireAuth, type VerifyToken } from './middleware/auth.js';
 import { errorHandler } from './middleware/errorHandler.js';
-import transactionsRouter from './routes/transactions.js';
-import accountsRouter from './routes/accounts.js';
-import categoriesRouter from './routes/categories.js';
-import goalsRouter from './routes/goals.js';
-import budgetsRouter from './routes/budgets.js';
-import investmentsRouter from './routes/investments.js';
+import { anonymousLimit, readLimit, writeLimit } from './middleware/limits.js';
+import { resourceRouter } from './routes/resource.js';
+import {
+  accountSchema,
+  budgetSchema,
+  categorySchema,
+  goalSchema,
+  investmentSchema,
+  transactionSchema,
+} from './schemas.js';
 
-const app = express();
+interface Dependencies {
+  db: Firestore;
+  verifyToken: VerifyToken;
+}
 
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 200,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Muitas requisições. Tente novamente em breve.' },
-});
+export function createApp({ db, verifyToken }: Dependencies) {
+  const app = express();
 
-app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? 'http://localhost:5173' }));
-app.use(limiter);
-app.use(express.json({ limit: '50kb' }));
+  // In production the API sits behind the host's proxy. Trusting only the
+  // nearest one means a visitor cannot make up their own IP address.
+  if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 
-app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  app.use(helmet());
+  app.use(cors({ origin: process.env.CORS_ORIGIN ?? 'http://localhost:5173' }));
 
-app.use('/api/transactions', transactionsRouter);
-app.use('/api/accounts', accountsRouter);
-app.use('/api/categories', categoriesRouter);
-app.use('/api/goals', goalsRouter);
-app.use('/api/budgets', budgetsRouter);
-app.use('/api/investments', investmentsRouter);
+  // Outside the limits, so the host's health checks always get an answer.
+  app.get('/health', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
 
-app.use(errorHandler);
+  // Login comes first: bodies are only read for signed-in users.
+  app.use(
+    '/api',
+    requireAuth(verifyToken, anonymousLimit()),
+    readLimit(),
+    writeLimit(),
+    express.json({ limit: '50kb' }),
+  );
 
-export default app;
+  app.use(
+    '/api/transactions',
+    resourceRouter(db, 'transactions', transactionSchema, {
+      list: (col) => col.orderBy('date', 'desc').limit(5000),
+    }),
+  );
+  app.use('/api/accounts', resourceRouter(db, 'accounts', accountSchema, { editable: false }));
+  app.use('/api/categories', resourceRouter(db, 'categories', categorySchema, { acceptsId: true }));
+  app.use('/api/goals', resourceRouter(db, 'goals', goalSchema));
+  app.use('/api/budgets', resourceRouter(db, 'budgets', budgetSchema));
+  app.use('/api/investments', resourceRouter(db, 'investments', investmentSchema));
+
+  app.use((_req, res) => {
+    res.status(404).json(errorBody('Rota não encontrada.'));
+  });
+  app.use(errorHandler);
+
+  return app;
+}
